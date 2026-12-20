@@ -1,0 +1,41 @@
+# Secrets and local credentials
+.env
+.env.*
+!.env.example
+cookies.json
+cookies-*.json
+*.cookies.json
+data/
+
+# Runtime thread state (contains upstream tokens)
+.ai_mode_threads.json
+*.threads.json
+ai-mode.config.json
+config.json
+.ai-mode.json
+
+# Local browser profiles
+.chrome-debug-profile*/
+.chrome-auth-profile/
+*.dylib
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Backups / scratch
+backups/
+*.log
+.DS_Store
+Thumbs.db

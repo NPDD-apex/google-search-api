@@ -1,0 +1,12 @@
+google-search-api
+Copyright (c) 2026 Google Search API contributors
+
+This repository is an independent implementation of a browser-backed gateway to
+Google AI Mode. Its source code was written from a behavioral specification as a
+clean-room effort; no source code from other projects was copied into it.
+
+Architectural and protocol inspiration from the wider open-source community is
+gratefully acknowledged.
+
+The project is distributed under the MIT License (see LICENSE). Third-party
+dependencies remain under their own licenses.

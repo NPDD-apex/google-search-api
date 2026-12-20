@@ -1,0 +1,9 @@
+[
+  {"name": "__Secure-1PSID", "value": "YOUR_1PSID_VALUE", "domain": ".google.com", "path": "/"},
+  {"name": "__Secure-1PSIDTS", "value": "YOUR_1PSIDTS_VALUE", "domain": ".google.com", "path": "/"},
+  {"name": "SID", "value": "YOUR_SID_VALUE", "domain": ".google.com", "path": "/"},
+  {"name": "HSID", "value": "YOUR_HSID_VALUE", "domain": ".google.com", "path": "/"},
+  {"name": "SSID", "value": "YOUR_SSID_VALUE", "domain": ".google.com", "path": "/"},
+  {"name": "APISID", "value": "YOUR_APISID_VALUE", "domain": ".google.com", "path": "/"},
+  {"name": "SAPISID", "value": "YOUR_SAPISID_VALUE", "domain": ".google.com", "path": "/"}
+]

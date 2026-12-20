@@ -40,3 +40,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+ai_mode_mcp = ["handlers/*.html"]

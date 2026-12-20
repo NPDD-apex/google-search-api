@@ -20,11 +20,18 @@ src/ai_mode_mcp/
   browser.py          # ChromeSession：查找浏览器、启动子进程、等待 CDP、连接、goto/content/evaluate/fetch_text
   parser.py           # extract_answer_region + parse_answer：HTML 片段 → Markdown / 引用 / 图片 / 追问
   engine.py           # AIEngine：bootstrap → folif、续聊、线程状态落盘与指纹匹配、浏览器生命周期
+  storage.py          # GatewayStore：data/api_keys.json、settings.json、requests.jsonl
+  auth.py             # AdminAuth：管理台 Cookie 会话（gaim_admin，12h，内存）
+  metrics.py          # Metrics：进程内请求指标（总数/成功/失败/状态码/路径/平均耗时）
+  worker_pool.py      # WorkerPool：固定大小线程池，每线程惰性创建并独占一个引擎
+  workbench.py        # WorkbenchRuntime + /admin 页面与 /admin/api/* 管理接口
+  handlers/
+    dashboard.html    # 管理台单页（登录、概览、Worker、日志、Keys、会话、设置、测试）
   server.py           # create_app / FastAPI 路由 / Bearer 鉴权 / 错误映射 / SSE / main
   cli.py              # 命令行单次查询（argparse）
 scripts/
   build_cookies.py    # 浏览器 Cookie 导出整理为 cookies.json（当前引擎不依赖它登录）
-tests/                # 90 个离线测试（配置、Cookie、浏览器参数、解析、引擎、服务端）
+tests/                # 104 个离线测试（含管理台集成、Worker 池、既有单测）
 ```
 
 ## 请求数据流
@@ -71,12 +78,23 @@ SearchResult → server 序列化为 OpenAI / 简化 JSON / SSE
 
 `ThreadState` 保存 `thread_id/mstk/ei/stkp/elrc/xsrf_folif/query/messages/updated_at`。每个引擎最多保留 24 条线程（LRU，最近使用移到末尾）、TTL 7 天、每线程仅最近 4 条消息。指纹索引：最近一条 assistant 正文前缀 → thread_id；用户问题前缀 → thread_id。`resolve_thread_from_messages()` 先匹配 assistant，再回退 user，使用小写/折叠空白的 120 字符前缀与包含匹配。
 
-### 服务端
+### 服务端与 Worker 池
 
-- `create_app(engine_factory=None, settings=None)`：应用创建时不启动引擎；首次需要时用锁串行创建并调用。默认线程存储为 `AI_MODE_DATA_DIR`（或 `<cwd>/data`）下的 `threads.json`。
-- 鉴权：`settings["api_keys"]` + 环境变量 `AI_MODE_API_KEYS` 合并去重；为空则开放；否则对 `/v1/*`、`/search`、`/rotate` 校验 `Authorization: Bearer`（`hmac.compare_digest`）。
+- `create_app(engine_factory=None, settings=None, enable_workbench=None, data_dir=None, max_workers=10, worker_engine_factory=None)`：生产默认（不传 `engine_factory`）创建 `WorkbenchRuntime`：`WorkerPool(size, factory, max_size)`；初始 `size` 取 `data/settings.json` 的 `workers`，否则配置 `workers`，限制在 1–`max_workers`。每个 Worker 的引擎由 `_default_engine_factory(cfg, worker_index=i)` 建立，线程存储为 `<data_dir>/threads-{i}.json`。传入 `engine_factory` 时保持单引擎 + 锁的轻量测试模式；`enable_workbench=True` 可强制启用工作台。
+- 请求执行：`runtime.execute(action)` 先检查全局冷却（激活时抛 `CooldownError→429 rate_limit`），再按 `global_gap` + 随机 `global_jitter` 等待，然后 `pool.run(action)`；`BlockedError` 会把 `cooldown_until` 设为 now+`cooldown_seconds` 再抛出。`/v1/chat/completions` 的 `thread_id` 解析与 `chat()` 在同一个 Worker 上执行，保证命中该 Worker 的线程库。
+- 中间件：非 `/admin` 请求记录到 `runtime.metrics` 与 `data/requests.jsonl`（ts/method/path/status/ms/key 标签/ip），携带 Bearer 的 `/v1/*`、`/search`、`/rotate` 请求还会调用 `store.record_usage(token, ok)` 更新 Key 用量。
+- 鉴权：外部 Key = `settings["api_keys"]` + 环境变量 `AI_MODE_API_KEYS`；运行中还包括 `data/api_keys.json` 中启用的 Key。只要存在任何 Key（含全部禁用的情况）就要求 `Authorization: Bearer`（`hmac.compare_digest`）；从未配置任何 Key 时开放。
 - SSE：先发 role 块，再将最终答案按 ~16–32 字符（优先换行/空白边界）分片发送 `delta.content`，最后发 stop 块与 `[DONE]`；所有分片拼接严格等于原答案。
-- 错误映射见 `server.py` 中的表：`BlockedError→403 blocked`、`SoftBlockedError→503 soft_block`、`BootstrapError→502 bootstrap_tokens`、`IncompleteAnswerError→502 incomplete_answer`、`RateLimitError→429 rate_limit`、`CookieExpiredError→401 cookie_expired`、`BrowserLaunchError→503 browser_unavailable`、其余 `AIError`/未知异常→502 upstream_error；引擎工厂失败→503 engine_unavailable。
+- 错误映射见 `server.py` 中的表：`BlockedError→403 blocked`、`SoftBlockedError→503 soft_block`、`BootstrapError→502 bootstrap_tokens`、`IncompleteAnswerError→502 incomplete_answer`、`RateLimitError→429 rate_limit`、`CookieExpiredError→401 cookie_expired`、`BrowserLaunchError→503 browser_unavailable`、`CooldownError→429 rate_limit`、`WorkerBusyError→503 busy`、其余 `AIError`/未知异常→502 upstream_error；引擎工厂失败→503 engine_unavailable。
+
+### 管理台（workbench.py）
+
+- `WorkbenchRuntime` 持有 `GatewayStore`、`AdminAuth`、`Metrics`、`WorkerPool`、预热集合与节奏/冷却状态；`snapshot_state()` 汇总 `service / metrics / pool / threads / keys / requests / settings`，字段与 `handlers/dashboard.html` 的 `render()` 对应。
+- 管理 API：`/admin`、`/admin/api/login|logout|state`、`/admin/api/keys|keys/remove|keys/update`、`/admin/api/settings`、`/admin/api/workers/scale|restart|prewarm`、`/admin/api/threads/clear`。除登录/退出/页面外都要求有效 `gaim_admin` Cookie 或有效的 Bearer API Key；错误为 `{"error":{"message","code",…}}`，401 时仪表盘自动显示登录页。
+- 预热：`start_prewarm(indices)` 为每个目标启动后台线程，调用 `pool.run_on(i, lambda eng: eng.warm_browser())`，期间 `pool.warming` 显示在快照中。
+- 线程概览：读取 `<data_dir>/threads-*.json` 聚合，按 `updated_at` 倒序取前 12；`threads/clear` 对每个 Worker 调用 `engine.clear_threads()`。
+- 设置：`global_gap/global_jitter/cooldown_seconds/admin_username/admin_password/workers` 写入 `data/settings.json`；管理员凭据由 `AdminAuth.creds()` 实时读取 store 覆盖默认 `admin/admin`。
+- `WorkerPool.snapshot()` 的 `browser_ready` 通过 `_is_ready(engine)` 兼容方法/属性两种形式。
 
 ## 配置优先级
 
@@ -90,7 +108,8 @@ SearchResult → server 序列化为 OpenAI / 简化 JSON / SSE
 | `bind_host` / `port` | API 监听 | `127.0.0.1` / `8080` |
 | `hl` | 语言代码 | `null` |
 | `api_keys` | API Key 列表 | `[]` |
-| `thread_store` | 线程状态路径 | `null`（CLI 用 cwd `.ai_mode_threads.json`，服务端用 `data/threads.json`） |
+| `thread_store` | 单引擎/CLI 线程状态路径 | `null`（CLI 用 cwd `.ai_mode_threads.json`；服务端多 Worker 用 `data/threads-{i}.json`） |
+| `workers` | Worker 池初始大小（1–10），管理台修改后写入 `data/settings.json` | `1` |
 | `verbose` | 引擎日志 | `false` |
 
 ## 扩展点
@@ -100,3 +119,5 @@ SearchResult → server 序列化为 OpenAI / 简化 JSON / SSE
 - **解析样式**：`parser.py` 中的区域截断常量、引用渲染与文末段落。
 - **流式策略**：`server.py` 的分片函数；`engine.chat()` 目前一次返回完整结果。
 - **更多上游 token / 参数**：`engine._extract_bootstrap_tokens`、`_build_folif_url`。
+- **管理台扩展**：`workbench.py` 的 `WorkbenchRuntime.snapshot_state()` 与 `register_admin_routes()`；前端在 `handlers/dashboard.html`。
+- **限速与调度**：`WorkbenchRuntime.execute()` 中的全局间隔、抖动与冷却；Worker 数量通过 `pool.resize()`。

@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Google Search API · 管理台</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: #0b0f15; color: #e6edf3;
+         font: 14px/1.5 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  a { color: #58a6ff; }
+  button { background: #238636; color: #fff; border: 0; border-radius: 6px; padding: 7px 12px;
+           cursor: pointer; font-size: 13px; }
+  button.ghost { background: #21262d; color: #c9d1d9; }
+  button.danger { background: #7d2f2b; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, textarea, select { background: #0d1117; color: #e6edf3; border: 1px solid #30363d;
+           border-radius: 6px; padding: 7px 10px; font: inherit; }
+  input:focus, textarea:focus { outline: none; border-color: #58a6ff; }
+
+  #login { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+           background: #0b0f15; z-index: 50; }
+  .loginbox { width: 340px; background: #161b22; border: 1px solid #30363d; border-radius: 12px;
+              padding: 26px 26px 22px; box-shadow: 0 20px 60px #0008; }
+  .loginbox h1 { font-size: 19px; margin: 0 0 4px; }
+  .loginbox p { color: #8b949e; font-size: 12px; margin: 0 0 18px; }
+  .loginbox input { width: 100%; margin-bottom: 12px; }
+  .loginbox button { width: 100%; padding: 9px; }
+  .loginbox .err { color: #f85149; font-size: 12px; margin-top: 10px; min-height: 16px; }
+
+  #app { display: none; height: 100%; }
+  header { display: flex; align-items: center; gap: 14px; height: 54px; padding: 0 20px;
+           border-bottom: 1px solid #21262d; background: #090d12; }
+  header .logo { font-weight: 700; font-size: 15px; letter-spacing: .3px; }
+  header .badge { font-size: 11px; color: #8b949e; border: 1px solid #30363d; padding: 1px 8px;
+                  border-radius: 999px; }
+  header .grow { flex: 1; }
+  header .up { color: #8b949e; font-size: 12px; }
+  .layout { display: flex; height: calc(100% - 54px); }
+  nav { width: 188px; flex: none; border-right: 1px solid #21262d; padding: 12px 10px;
+        background: #090d12; display: flex; flex-direction: column; gap: 2px; }
+  nav button { display: block; width: 100%; text-align: left; background: transparent; color: #c9d1d9;
+               padding: 8px 10px; border-radius: 6px; font-size: 13px; }
+  nav button:hover { background: #161b22; }
+  nav button.active { background: #1f6feb22; color: #58a6ff; }
+  main { flex: 1; overflow: auto; padding: 20px 24px 60px; }
+  section.tab { display: none; }
+  section.tab.active { display: block; }
+  h2 { font-size: 15px; margin: 0 0 14px; font-weight: 600; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .card { background: #161b22; border: 1px solid #21262d; border-radius: 10px; padding: 12px 15px; }
+  .card .lbl { color: #8b949e; font-size: 12px; }
+  .card .val { font-size: 22px; font-weight: 600; margin-top: 2px; }
+  .card .sub { color: #8b949e; font-size: 11px; }
+  .panel { background: #161b22; border: 1px solid #21262d; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .panel h3 { font-size: 13px; margin: 0 0 10px; color: #c9d1d9; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #21262d; font-size: 12px;
+           white-space: nowrap; }
+  th { color: #8b949e; font-weight: 500; }
+  td.path { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+  td.mono, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+  .s2 { color: #3fb950; } .s3 { color: #58a6ff; } .s4 { color: #d29922; } .s5 { color: #f85149; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid #30363d; border-radius: 999px; padding: 1px 9px; font-size: 11px; }
+  .workers { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  .worker { border: 1px solid #30363d; border-radius: 8px; padding: 10px 12px; background: #0d1117; min-height: 96px; }
+  .worker.busy { border-color: #1f6feb; }
+  .worker .top { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; flex: none; }
+  .worker.busy .dot { background: #58a6ff; animation: pulse 1.2s infinite; }
+  .worker.err .dot { background: #f85149; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .worker .task { color: #c9d1d9; font-size: 12px; margin-top: 6px; min-height: 18px;
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .worker .meta { color: #8b949e; font-size: 11px; margin-top: 4px; }
+  .worker .err { color: #f85149; font-size: 11px; margin-top: 4px; overflow: hidden;
+                 text-overflow: ellipsis; white-space: nowrap; }
+  .worker .top .state { margin-left: auto; color: #8b949e; font-size: 10px; font-weight: 400; }
+  .worker .top .state.ready { color: #3fb950; }
+  .worker .top .state.warm { color: #d29922; }
+  .worker .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 9px; }
+  .worker .actions button { font-size: 11px; padding: 3px 8px; }
+  .worker-hint { color: #8b949e; font-size: 11px; margin-top: 8px; line-height: 1.5; }
+  .pw-wrap { position: relative; display: inline-flex; align-items: center; }
+  .pw-wrap input { width: 230px; padding-right: 40px; }
+  .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 30px; height: 28px;
+         padding: 0; display: inline-flex; align-items: center; justify-content: center;
+         background: transparent; color: #8b949e; border-radius: 5px; }
+  .eye:hover { background: #21262d; color: #e6edf3; }
+  .eye svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8;
+             stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+  .eye .slash { display: none; }
+  .eye.on .slash { display: block; }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 4px 8px; font-size: 12px; }
+  .kv .k { color: #8b949e; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .row .grow { flex: 1; }
+  .muted { color: #8b949e; }
+  .threads { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+  .threads li { padding: 4px 0; border-bottom: 1px solid #21262d; display: flex; gap: 8px; }
+  .threads .q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .threads .id { color: #8b949e; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+  pre.out { background: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 10px;
+            white-space: pre-wrap; word-break: break-word; max-height: 340px; overflow: auto;
+            font-size: 12px; margin: 10px 0 0; }
+  .toast { position: fixed; right: 20px; bottom: 20px; background: #1f6feb; color: #fff;
+           padding: 9px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 60; }
+  canvas { width: 100%; height: 90px; display: block; }
+  .toggle { width: 34px; height: 18px; border-radius: 999px; background: #30363d; position: relative;
+            display: inline-block; vertical-align: middle; cursor: pointer; }
+  .toggle.on { background: #238636; }
+  .toggle i { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+              background: #fff; transition: left .15s; }
+  .toggle.on i { left: 18px; }
+</style>
+</head>
+<body>
+
+<div id="login">
+  <form class="loginbox" onsubmit="return doLogin(event)">
+    <h1>Google Search API</h1>
+    <p>Google 搜索接口网关 · 管理台</p>
+    <input id="lgUser" placeholder="用户名" autocomplete="username" value="admin">
+    <input id="lgPass" type="password" placeholder="密码" autocomplete="current-password">
+    <button type="submit">登录</button>
+    <div class="err" id="lgErr"></div>
+  </form>
+</div>
+
+<div id="app">
+  <header>
+    <span class="logo">Google Search API</span>
+    <span class="badge">管理台</span>
+    <span class="up" id="uptime"></span>
+    <span class="grow"></span>
+    <label class="muted" style="font-size:12px"><input id="autoRefresh" type="checkbox" checked> 自动刷新</label>
+    <button class="ghost" onclick="logout()">退出</button>
+  </header>
+  <div class="layout">
+    <nav>
+      <button class="active" data-tab="overview">概览</button>
+      <button data-tab="workers">Worker</button>
+      <button data-tab="logs">请求日志</button>
+      <button data-tab="keys">API Keys</button>
+      <button data-tab="threads">会话</button>
+      <button data-tab="settings">设置</button>
+      <button data-tab="test">测试</button>
+    </nav>
+    <main>
+      <section class="tab active" id="tab-overview">
+        <div class="cards" id="cards"></div>
+        <div class="panel">
+          <h3>最近 30 分钟请求（每分钟）</h3>
+          <canvas id="spark" width="900" height="90"></canvas>
+        </div>
+        <div class="panel">
+          <h3>状态码分布</h3>
+          <div class="chips" id="statusChips"></div>
+        </div>
+      </section>
+
+      <section class="tab" id="tab-workers">
+        <h2>并发 Worker <span class="muted" id="poolSummary" style="font-size:12px"></span></h2>
+        <div class="panel">
+          <h3>Worker 池管理</h3>
+          <div class="row">
+            <label class="muted">并发数 <input id="workerSize" type="number" min="1" max="10" step="1" style="width:76px"></label>
+            <span class="muted" id="workerLimit" style="font-size:12px"></span>
+            <label class="muted"><input id="workerAutoPrewarm" type="checkbox" checked> 扩容后自动预热</label>
+            <button id="workerScaleBtn" onclick="scaleWorkers()">应用并发数</button>
+            <button class="ghost" onclick="prewarmWorkers()">预热未就绪 Worker</button>
+          </div>
+          <div class="worker-hint">扩容立即增加 Worker；缩容只移除空闲的高编号 Worker，忙碌时会拒绝。重启会关闭对应 Chrome 并清空其复用线程，不删除 profile。</div>
+        </div>
+        <div class="workers" id="workers"></div>
+      </section>
+
+      <section class="tab" id="tab-logs">
+        <h2>请求日志 <span class="muted" id="logsMeta" style="font-size:12px"></span></h2>
+        <div class="panel" style="padding:10px 14px">
+          <div style="overflow:auto; max-height: 70vh">
+            <table>
+              <thead><tr><th>时间</th><th>方法</th><th>路径</th><th>状态</th><th>耗时</th><th>Key</th><th>来源</th></tr></thead>
+              <tbody id="logsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="tab" id="tab-keys">
+        <h2>API Keys <span class="muted" id="keysMeta" style="font-size:12px"></span></h2>
+        <div class="panel">
+          <div style="overflow:auto">
+            <table>
+              <thead><tr><th>名称</th><th>Key</th><th>状态</th><th>请求</th><th>失败</th><th>最后使用</th><th>操作</th></tr></thead>
+              <tbody id="keysBody"></tbody>
+            </table>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <input id="newKeyName" placeholder="名称（如 员工A）" style="width:160px">
+            <input id="newKeyValue" placeholder="留空自动生成 sk-aimode-…" style="flex:1;min-width:220px">
+            <button onclick="addKey()">添加 Key</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="tab" id="tab-threads">
+        <h2>会话线程 <span class="muted" id="threadCount" style="font-size:12px"></span>
+          <button class="ghost" style="font-size:11px;padding:3px 8px;float:right" onclick="clearThreads()">清空线程</button>
+        </h2>
+        <div class="panel">
+          <ul class="threads" id="threadList"></ul>
+        </div>
+      </section>
+
+      <section class="tab" id="tab-settings">
+        <h2>设置</h2>
+        <div class="panel">
+          <div class="kv" id="configKv"></div>
+        </div>
+        <div class="panel">
+          <h3>全局限速（热生效）</h3>
+          <div class="row">
+            <label class="muted">最小间隔(s) <input id="stGap" type="number" step="0.1" min="0" style="width:90px"></label>
+            <label class="muted">随机抖动(s) <input id="stJitter" type="number" step="0.1" min="0" style="width:90px"></label>
+            <label class="muted">验证码冷却(s) <input id="stCooldown" type="number" step="1" min="1" style="width:90px"></label>
+            <button onclick="saveSettings()">保存限速</button>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>管理员账号</h3>
+          <div class="row">
+            <input id="stUser" placeholder="管理员用户名" style="width:160px">
+            <span class="pw-wrap">
+              <input id="stPass" type="password" placeholder="新密码（留空不改）" autocomplete="new-password">
+              <button type="button" class="eye" id="stPassEye" onclick="togglePassword('stPass', this)" aria-label="显示新密码" aria-pressed="false" title="显示新密码">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"></path>
+                  <circle cx="12" cy="12" r="2.8"></circle>
+                  <path class="slash" d="M4 4l16 16"></path>
+                </svg>
+              </button>
+            </span>
+            <button onclick="saveAdmin()">保存账号</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="tab" id="tab-test">
+        <h2>对话测试</h2>
+        <div class="panel">
+          <textarea id="testInput" rows="3" style="width:100%" placeholder="输入测试问题，使用当前最靠前的启用 Key 调用 /v1/chat/completions"></textarea>
+          <div class="row" style="margin-top:8px">
+            <button id="testBtn" onclick="sendTest()">发送</button>
+            <label class="muted"><input id="testStream" type="checkbox"> 流式 stream</label>
+            <span class="muted" id="testStatus"></span>
+          </div>
+          <pre class="out" id="testOut"></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let lastState = null;
+let refreshing = false;
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtTime(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '—'; }
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  if (h) return h + 'h ' + m + 'm';
+  if (m) return m + 'm ' + s + 's';
+  return s + 's';
+}
+function fmtMs(ms) { ms = Number(ms || 0); return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms'; }
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 2200);
+}
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status;
+    try { const j = await res.json(); if (j.error && j.error.message) msg += ' · ' + j.error.message; } catch (e) {}
+    const err = new Error(msg); err.status = res.status; throw err;
+  }
+  return res.json();
+}
+
+// ---------- auth ----------
+async function doLogin(ev) {
+  ev.preventDefault();
+  $('lgErr').textContent = '';
+  try {
+    await api('/admin/api/login', { method: 'POST', body: JSON.stringify({ username: $('lgUser').value.trim(), password: $('lgPass').value }) });
+    $('login').style.display = 'none';
+    $('app').style.display = 'block';
+    await refresh();
+  } catch (e) { $('lgErr').textContent = e.message; }
+  return false;
+}
+async function logout() {
+  try { await api('/admin/api/logout', { method: 'POST', body: '{}' }); } catch (e) {}
+  $('app').style.display = 'none';
+  $('login').style.display = 'flex';
+  $('lgPass').value = '';
+  resetPasswordVisibility('stPass', 'stPassEye');
+}
+
+// ---------- tabs ----------
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.remove('active'));
+  document.querySelectorAll('section.tab').forEach(x => x.classList.remove('active'));
+  b.classList.add('active');
+  $('tab-' + b.dataset.tab).classList.add('active');
+  if (b.dataset.tab === 'overview') drawSpark(lastState);
+});
+
+// ---------- render ----------
+let lastRender = 0;
+async function refresh(force) {
+  if (refreshing) return;
+  if (!force && !$('autoRefresh').checked) return;
+  refreshing = true;
+  try {
+    const data = await api('/admin/api/state');
+    lastState = data;
+    $('login').style.display = 'none';
+    $('app').style.display = 'block';
+    render(data);
+  } catch (e) {
+    if (e.status === 401) {
+      $('app').style.display = 'none';
+      $('login').style.display = 'flex';
+    }
+  } finally { refreshing = false; }
+}
+
+function render(data) {
+  const svc = data.service || {}, m = data.metrics || {}, pool = data.pool || {};
+  $('uptime').textContent = '已运行 ' + fmtDur(svc.uptime_s);
+  const workers = pool.workers || [];
+  const busy = workers.filter(w => w.busy).length;
+  const rate = m.total ? Math.round(m.ok / m.total * 1000) / 10 : 0;
+
+  $('cards').innerHTML = [
+    ['请求总数', m.total || 0, '成功 ' + (m.ok || 0) + ' · 失败 ' + (m.errors || 0)],
+    ['成功率', rate + '%', '4xx/5xx 计入失败'],
+    ['活跃 Worker', busy + ' / ' + (pool.size || 0), '空闲 ' + ((pool.free || []).length) + ' · 等待 ' + (pool.waiting || 0)],
+    ['平均耗时', fmtMs(m.avg_ms), '含排队时间'],
+    ['会话线程', svc.thread_count || 0, '共享 thread store'],
+    ['冷却剩余', (svc.cooldown_remaining || 0) + 's', '验证码熔断倒计时'],
+  ].map(([lbl, val, sub]) => `<div class="card"><div class="lbl">${esc(lbl)}</div><div class="val">${esc(val)}</div><div class="sub">${esc(sub)}</div></div>`).join('');
+
+  const warming = new Set(pool.warming || []);
+  const maxWorkers = Number(pool.max_size || svc.max_workers || 10);
+  $('poolSummary').textContent = '总 ' + (pool.size || 0) + ' / 上限 ' + maxWorkers +
+    ' · 空闲 ' + ((pool.free || []).length) + ' · 等待 ' + (pool.waiting || 0) +
+    (warming.size ? ' · 预热中 ' + warming.size : '');
+  const ws = $('workerSize');
+  ws.max = String(maxWorkers);
+  $('workerLimit').textContent = '（1–' + maxWorkers + '）';
+  if (!ws.dataset.touched && document.activeElement !== ws) ws.value = String(pool.size || 1);
+  $('workers').innerHTML = workers.map(w => {
+    const err = w.last_error && Date.now() / 1000 - (w.last_error_at || 0) < 180;
+    const cls = err ? 'worker err' : (w.busy ? 'worker busy' : 'worker');
+    const started = w.busy && w.task_started ? ' · 已 ' + fmtDur(Date.now() / 1000 - w.task_started) : '';
+    const isWarming = warming.has(w.index);
+    const ready = !!w.browser_ready;
+    const state = isWarming ? '预热中…' : (ready ? '已就绪' : '未预热');
+    const stateCls = isWarming ? 'state warm' : (ready ? 'state ready' : 'state');
+    const locked = w.busy || isWarming ? ' disabled' : '';
+    return `<div class="${cls}">
+      <div class="top"><span class="dot"></span>Worker ${w.index} <span class="muted" style="font-weight:400;font-size:11px">:${w.debug_port}</span><span class="${stateCls}">${state}</span></div>
+      <div class="task">${w.busy ? esc(w.task || '处理中…') + esc(started) : '空闲'}</div>
+      <div class="meta">浏览器 ${isWarming ? '预热中' : ready ? '已就绪' : '未预热'} · 完成 ${w.done} · 失败 ${w.errors} · 上次 ${fmtMs(w.last_duration_ms)}</div>
+      ${w.last_error ? `<div class="err" title="${esc(w.last_error)}">${esc(w.last_error)}</div>` : ''}
+      <div class="actions">
+        <button class="ghost" onclick="restartWorker(${w.index}, false)"${locked}>重启</button>
+        <button class="ghost" onclick="restartWorker(${w.index}, true)"${locked}>${ready ? '重启并预热' : '预热'}</button>
+      </div>
+    </div>`;
+  }).join('') || '<div class="muted">还没有 worker</div>';
+
+  const statuses = Object.entries(m.by_status || {}).sort((a, b) => Number(b[0]) - Number(a[0]));
+  $('statusChips').innerHTML = statuses.map(([code, n]) => `<span class="chip">${esc(code)} × ${n}</span>`).join('') || '<span class="muted">暂无</span>';
+
+  // logs (persisted store)
+  const reqs = data.requests || [];
+  $('logsMeta').textContent = '最近 ' + reqs.length + ' 条';
+  $('logsBody').innerHTML = reqs.map(r => {
+    const cls = r.status >= 500 ? 's5' : r.status >= 400 ? 's4' : (r.status >= 300 ? 's3' : 's2');
+    return `<tr><td>${fmtTime(r.ts)}</td><td>${esc(r.method)}</td><td class="path" title="${esc(r.path)}">${esc(r.path)}</td>
+      <td class="${cls}">${r.status}</td><td>${fmtMs(r.ms)}</td><td class="mono">${esc(r.key || '')}</td><td>${esc(r.ip)}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="muted">暂无请求</td></tr>';
+
+  // keys
+  const kl = (data.keys && data.keys.list) || [];
+  $('keysMeta').textContent = kl.length + ' 个配置 key' + ((data.keys && data.keys.env_count) ? ' + ' + data.keys.env_count + ' 个环境变量 key' : '');
+  $('keysBody').innerHTML = kl.map(k => `<tr>
+      <td>${esc(k.name)}</td>
+      <td class="mono">${esc(k.key)} <button class="ghost" style="font-size:10px;padding:1px 6px" onclick="copyText('${esc(k.key)}')">复制</button></td>
+      <td><span class="toggle ${k.enabled ? 'on' : ''}" onclick="toggleKey('${esc(k.id)}', ${!k.enabled})"><i></i></span></td>
+      <td>${k.requests}</td><td>${k.errors}</td><td>${fmtTime(k.last_used)}</td>
+      <td><button class="danger" style="font-size:11px;padding:2px 8px" onclick="removeKey('${esc(k.id)}')">删除</button></td>
+    </tr>`).join('') || '<tr><td colspan="7" class="muted">没有 API Key</td></tr>';
+
+  // threads
+  $('threadCount').textContent = (svc.thread_count || 0) + ' 条';
+  $('threadList').innerHTML = (data.threads || []).map(t =>
+    `<li><span class="q" title="${esc(t.query)}">${esc(t.query || '(空)')}</span><span class="id">${esc(t.id)}</span></li>`).join('')
+    || '<li class="muted">暂无线程</li>';
+
+  // config
+  const st = data.settings || {};
+  const kv = [
+    ['监听', svc.bind], ['上游', svc.host + (svc.proxy ? ' (代理)' : ' (直连)')],
+    ['worker 数', svc.workers], ['会话线程', svc.thread_count],
+  ];
+  $('configKv').innerHTML = kv.map(([k, v]) => `<div class="k">${esc(k)}</div><div>${esc(v)}</div>`).join('');
+  if (document.activeElement && document.activeElement.tagName === 'INPUT') {
+    // don't clobber a field being edited
+  } else {
+    if ($('stGap').value === '' || document.activeElement !== $('stGap')) $('stGap').placeholder = String(svc.global_gap);
+    if (!$('stJitter').dataset.touched) $('stJitter').placeholder = String(svc.global_jitter);
+    if (!$('stCooldown').dataset.touched) $('stCooldown').placeholder = String(st.cooldown_seconds || 45);
+    if (!$('stUser').dataset.touched) $('stUser').placeholder = st.admin_username || 'admin';
+  }
+  drawSpark(data);
+}
+
+function drawSpark(data) {
+  const c = $('spark'); if (!c) return;
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  const buckets = new Array(30).fill(0);
+  const now = Date.now() / 1000;
+  for (const r of ((data && data.requests) || [])) {
+    const age = now - (r.ts || 0);
+    if (age < 0 || age > 1800) continue;
+    const idx = 29 - Math.floor(age / 60);
+    if (idx >= 0 && idx < 30) buckets[idx]++;
+  }
+  const max = Math.max(1, ...buckets);
+  const bw = W / 30;
+  ctx.fillStyle = '#1f6feb';
+  for (let i = 0; i < 30; i++) {
+    const h = (buckets[i] / max) * (H - 10);
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(i * bw + 2, H - h, bw - 4, h);
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#8b949e';
+  ctx.font = '11px sans-serif';
+  ctx.fillText('max/min: ' + max, 8, 14);
+}
+
+// ---------- actions ----------
+async function addKey() {
+  const name = $('newKeyName').value.trim();
+  const key = $('newKeyValue').value.trim();
+  try {
+    const r = await api('/admin/api/keys', { method: 'POST', body: JSON.stringify({ name, key }) });
+    toast('已创建：' + r.key);
+    $('newKeyName').value = ''; $('newKeyValue').value = '';
+    refresh(true);
+  } catch (e) { toast(e.message); }
+}
+async function removeKey(id) {
+  if (!confirm('删除这个 API Key？')) return;
+  try { await api('/admin/api/keys/remove', { method: 'POST', body: JSON.stringify({ id }) }); refresh(true); }
+  catch (e) { toast(e.message); }
+}
+async function toggleKey(id, enabled) {
+  try { await api('/admin/api/keys/update', { method: 'POST', body: JSON.stringify({ id, enabled }) }); refresh(true); }
+  catch (e) { toast(e.message); }
+}
+async function clearThreads() {
+  if (!confirm('清空所有会话线程？进行中的对话会失去上下文。')) return;
+  try { await api('/admin/api/threads/clear', { method: 'POST', body: '{}' }); toast('已清空'); refresh(true); }
+  catch (e) { toast(e.message); }
+}
+async function scaleWorkers() {
+  const input = $('workerSize');
+  const size = parseInt(input.value, 10);
+  const max = parseInt(input.max || '10', 10);
+  if (!Number.isInteger(size) || size < 1 || size > max) {
+    toast('Worker 数量必须在 1–' + max + ' 之间');
+    return;
+  }
+  const prewarm = $('workerAutoPrewarm').checked;
+  try {
+    const r = await api('/admin/api/workers/scale', { method: 'POST', body: JSON.stringify({ size, prewarm }) });
+    delete input.dataset.touched;
+    input.value = String(r.size);
+    toast('Worker 数已调整为 ' + r.size + ((r.prewarm_started || []).length ? '，正在预热新增 Worker' : ''));
+    refresh(true);
+  } catch (e) { toast(e.message); }
+}
+async function restartWorker(index, prewarm) {
+  try {
+    await api('/admin/api/workers/restart', { method: 'POST', body: JSON.stringify({ index, prewarm }) });
+    toast(prewarm ? '已重启并开始预热 Worker ' + index : '已重启 Worker ' + index);
+    refresh(true);
+  } catch (e) { toast(e.message); }
+}
+async function prewarmWorkers() {
+  try {
+    const r = await api('/admin/api/workers/prewarm', { method: 'POST', body: '{}' });
+    const n = (r.started || []).length;
+    toast(n ? '正在预热 ' + n + ' 个 Worker' : '没有需要预热的空闲 Worker');
+    refresh(true);
+  } catch (e) { toast(e.message); }
+}
+async function saveSettings() {
+  const body = {};
+  const g = parseFloat($('stGap').value), j = parseFloat($('stJitter').value), c = parseFloat($('stCooldown').value);
+  if (!isNaN(g)) { body.global_gap = g; $('stGap').value = ''; }
+  if (!isNaN(j)) { body.global_jitter = j; $('stJitter').value = ''; }
+  if (!isNaN(c)) { body.cooldown_seconds = c; $('stCooldown').value = ''; }
+  if (!Object.keys(body).length) { toast('没有修改'); return; }
+  try { await api('/admin/api/settings', { method: 'POST', body: JSON.stringify(body) }); toast('已保存'); refresh(true); }
+  catch (e) { toast(e.message); }
+}
+function togglePassword(id, btn) {
+  const input = $(id);
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  btn.classList.toggle('on', show);
+  btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+  const label = show ? '隐藏新密码' : '显示新密码';
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+  if (show) input.focus();
+}
+function resetPasswordVisibility(id, btnId) {
+  const input = $(id), btn = $(btnId);
+  if (!input || !btn) return;
+  input.type = 'password';
+  btn.classList.remove('on');
+  btn.setAttribute('aria-pressed', 'false');
+  btn.setAttribute('aria-label', '显示新密码');
+  btn.title = '显示新密码';
+}
+async function saveAdmin() {
+  const body = {};
+  const u = $('stUser').value.trim(), p = $('stPass').value;
+  if (u) body.admin_username = u;
+  if (p) body.admin_password = p;
+  if (!Object.keys(body).length) { toast('没有修改'); return; }
+  try {
+    await api('/admin/api/settings', { method: 'POST', body: JSON.stringify(body) });
+    toast('已保存');
+    $('stUser').value = '';
+    $('stPass').value = '';
+    resetPasswordVisibility('stPass', 'stPassEye');
+  }
+  catch (e) { toast(e.message); }
+}
+function copyText(t) {
+  navigator.clipboard.writeText(t).then(() => toast('已复制'), () => toast('复制失败'));
+}
+
+// ---------- test ----------
+async function sendTest() {
+  const prompt = $('testInput').value.trim();
+  if (!prompt) return;
+  const stream = $('testStream').checked;
+  const out = $('testOut'); out.textContent = '';
+  const st = $('testStatus'); st.textContent = '请求中…';
+  const key = (lastState && lastState.keys && lastState.keys.list || []).find(k => k.enabled && k.key)?.key || '';
+  const t0 = performance.now();
+  try {
+    const res = await fetch('/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(key ? { 'Authorization': 'Bearer ' + key } : {}) },
+      body: JSON.stringify({ model: 'google-search-api', stream, messages: [{ role: 'user', content: prompt }] }),
+    });
+    if (!res.ok) {
+      const t = await res.text(); out.textContent = t;
+      st.textContent = 'HTTP ' + res.status + ' · ' + Math.round(performance.now() - t0) + 'ms'; return;
+    }
+    if (!stream) {
+      const j = await res.json();
+      out.textContent = ((j.choices || [])[0] || {}).message?.content || JSON.stringify(j);
+      st.textContent = '完成 · ' + Math.round(performance.now() - t0) + 'ms';
+    } else {
+      const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+      while (true) {
+        const { done, value } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) >= 0) {
+          const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
+          for (const line of chunk.split('\n')) {
+            if (!line.startsWith('data: ')) continue;
+            const d = line.slice(6); if (d === '[DONE]') continue;
+            try { const j = JSON.parse(d); const c = ((j.choices || [])[0] || {}).delta?.content; if (c) out.textContent += c; } catch (e) {}
+          }
+        }
+      }
+      st.textContent = '完成 · ' + Math.round(performance.now() - t0) + 'ms';
+    }
+  } catch (e) { st.textContent = '失败：' + e.message; }
+}
+
+$('workerSize').addEventListener('input', () => { $('workerSize').dataset.touched = '1'; });
+setInterval(() => { if (document.hidden) return; if (!$('autoRefresh').checked) return; if ($('app').style.display === 'block') refresh(); }, 2000);
+refresh(true);
+</script>
+</body>
+</html>

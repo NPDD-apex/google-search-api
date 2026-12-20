@@ -16,18 +16,22 @@
 - **简化接口**：`POST /v1/chat`、`GET /search?q=` 直接返回 Markdown、引用、图片与追问建议。
 - **结构化解析**：HTML 片段 → GFM Markdown；行内命名引用 `[[标题](url)]`、文末 `## Images` 与 `## Follow-ups`、表格/列表/粗体等。
 - **多轮续聊**：自动从历史消息指纹恢复 thread，也可显式传 `thread_id` / `mstk`；线程状态持久化（最多 24 条、TTL 7 天、每线程保留最近 4 条消息）。
-- **可选 API Key 鉴权**：`Bearer` 令牌，Key 来自配置或环境变量；未配置 Key 时为开放访问（仅适合本机）。
-- **错误语义清晰**：验证码/风控、自动化软拦截、缺少 token、空答案、浏览器启动失败分别映射为不同 HTTP 状态码与错误码。
+- **多 Worker 池**：每个 Worker 拥有独立 `AIEngine`、独立 Chrome 会话与独立线程存储；管理台可 1–10 热扩缩容、单 Worker 重启/预热、并发数重启后保留。
+- **可选 API Key 鉴权**：`Bearer` 令牌；Key 可来自配置/环境变量，也可在管理台添加（自动生成 `sk-aimode-…` 或手填）、启停、删除并查看请求/失败次数；未配置任何 Key 时为开放访问。
+- **Web 管理台 `/admin`**：登录式控制台（默认 `admin / admin`）——概览指标、Worker 管理、请求日志、API Keys、会话线程、限速/冷却/管理员密码设置、在线测试。
+- **错误语义清晰**：验证码/风控、自动化软拦截、缺少 token、空答案、浏览器启动失败分别映射为不同 HTTP 状态码与错误码；验证码会触发全局冷却。
 - **命令行**：`ai-mode-cli "你的问题"`，支持 `--json`。
 
 ## 工作方式
 
 ```
-客户端 / curl / OpenAI SDK / ai-mode-cli
-        │
+客户端 / curl / OpenAI SDK / ai-mode-cli        浏览器 /admin（管理台）
+        │                                              │
+        ▼                                              ▼
+FastAPI 网关（server.py + workbench.py，默认 127.0.0.1:18080）
+        │  WorkerPool.run(lambda engine: engine.chat(...))
         ▼
-FastAPI 网关 (server.py，默认 127.0.0.1:18080)
-        │  AIEngine.chat() / search()
+Worker 池（1–10，每 Worker：独立 AIEngine + 独立 Chrome 会话 + data/threads-{i}.json）
         ▼
 AIEngine (engine.py)
         ├─ 新对话：Chrome 打开 google.com 首页预热 → 打开 /search?q=&udm=50
@@ -76,10 +80,11 @@ Copy-Item config.example.json ai-mode.config.json
 启动后：
 
 - API Base：`http://127.0.0.1:18080/v1`
+- 管理台：`http://127.0.0.1:18080/admin`，默认账号 **admin / admin**（首次登录后请到「设置」页修改）
 - 健康检查：`curl -fsS http://127.0.0.1:18080/health`
 - 停止：`./stop-api.sh`（macOS / Linux，按配置端口查找监听进程）
 
-首次请求会启动一个 Chrome 窗口并短暂访问 Google 首页完成预热，然后执行搜索。请保持该窗口存活（可在后台或虚拟显示器中运行）。
+每个 Worker 的 Chrome 在该 Worker 首次处理请求（或在管理台点击「预热」）时启动，先访问 Google 首页完成预热，再执行搜索。请保持浏览器窗口存活（可在后台或虚拟显示器中运行）。
 
 ## 配置
 
@@ -91,18 +96,58 @@ Copy-Item config.example.json ai-mode.config.json
 | `host` | 上游 Google 域名 | `www.google.com` |
 | `proxy` | 上游代理（同时传给 curl 与 Chrome 启动参数）；`null` 表示直连，Chrome 会加 `--no-proxy-server`，不继承系统代理 | `null` |
 | `hl` | 传给上游的语言代码；`null` 表示不指定 | `null` |
-| `api_keys` | 允许访问 API 的 Key 列表；为空时不鉴权 | `[]` |
-| `thread_store` | 线程状态 JSON 路径；服务端默认使用 `data/threads.json` | `null` |
+| `api_keys` | 初始外部 API Key 列表（与 `AI_MODE_API_KEYS` 一起生效）；管理台维护的 Key 保存在 `data/api_keys.json`；两者都没有时开放访问 | `[]` |
+| `workers` | Worker 池初始大小（1–10）；管理台调整后写入 `data/settings.json` 并在重启后沿用 | `1`（示例配置为 `2`） |
+| `thread_store` | 单引擎/CLI 的线程状态路径；服务端多 Worker 模式固定按 `data/threads-{i}.json` 分 Worker 存放 | `null` |
 | `verbose` | 引擎日志 | `false` |
 | `cookie_file` | 保留的兼容字段；浏览器优先引擎不读取 cookie 进行登录 | `cookies.json` |
 
-环境变量：`AI_MODE_CONFIG`（配置路径）、`AI_MODE_API_KEYS`（逗号分隔，追加到 `api_keys`）、`AI_MODE_HOST`、`AI_MODE_PROXY`、`AI_MODE_HL`、`AI_MODE_THREAD_STORE`、`AI_MODE_DATA_DIR`（默认 `<cwd>/data`）、`AI_MODE_CHROME`（浏览器可执行文件路径）、`AI_MODE_COOKIE_FILE`、`AI_MODE_VERBOSE`、`HOST`（绑定地址）、`PORT`。
+环境变量：`AI_MODE_CONFIG`（配置路径）、`AI_MODE_API_KEYS`（逗号分隔，追加到外部 Key）、`AI_MODE_HOST`、`AI_MODE_PROXY`、`AI_MODE_HL`、`AI_MODE_THREAD_STORE`、`AI_MODE_DATA_DIR`（默认 `<cwd>/data`）、`AI_MODE_CHROME`（浏览器可执行文件路径）、`AI_MODE_COOKIE_FILE`、`AI_MODE_VERBOSE`、`HOST`（绑定地址）、`PORT`。
 
-运行时文件（均已 `.gitignore`，**不要提交**）：`data/threads.json`、`.ai_mode_threads.json`、`ai-mode.config.json`、`cookies*.json`、`.chrome-*` profile。
+运行时文件（均已 `.gitignore`，**不要提交**）：
+
+- `data/api_keys.json` —— 管理台维护的 API Keys 与用量（明文）
+- `data/settings.json` —— 管理台设置（限速、冷却、管理员用户名/密码、Worker 数）
+- `data/requests.jsonl` —— 最近 2000 条请求日志（滚动）
+- `data/threads-{i}.json` —— 各 Worker 的线程状态（含上游 token）
+- `ai-mode.config.json`、`.ai_mode_threads.json`、`cookies*.json`、Chrome profile
+
+## 🖥️ 管理台（工作台）
+
+打开 `http://127.0.0.1:18080/admin`，使用管理员账号登录（默认 `admin / admin`，Cookie 会话名 `gaim_admin`，12 小时有效；登录状态保存在进程内存中）。
+
+- **概览**：请求总数/成功/失败、成功率、活跃 Worker、平均耗时、会话线程数、验证码冷却倒计时、状态码分布、最近 30 分钟请求柱状图
+- **Worker**：每个 Worker 的忙闲、浏览器预热状态、当前任务、完成/失败数、上次耗时与错误；支持 **1–10 热扩缩容**（可勾选扩容后自动预热）、**单 Worker 重启**（关闭 Chrome 并清空其复用线程，不删 profile）、**预热未就绪 Worker**。缩容只移除空闲的高编号 Worker，忙碌时返回 409
+- **请求日志**：时间、方法、路径、状态码、耗时、Key 标签、来源 IP；来自 `data/requests.jsonl`
+- **API Keys**：查看/复制明文 Key、添加（留空自动生成 `sk-aimode-<32位hex>` 或手填）、启停、重命名、删除；显示每 Key 请求数/失败数/最近使用时间
+- **会话**：各 Worker 线程汇总（按更新时间倒序 Top 12）+ 一键清空
+- **设置**：全局最小间隔 `global_gap`（秒）、随机抖动 `global_jitter`（秒）、验证码冷却 `cooldown_seconds`（默认 45s，最小 1s）、管理员用户名/密码；修改后立即生效并持久化
+- **测试**：在页面内直接调用 `/v1/chat/completions`（可选流式），使用列表中第一个启用的 Key
+
+管理 API（需要登录 Cookie，或携带有效的 Bearer API Key）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/admin/api/login` `/admin/api/logout` | `{username,password}` 登录 / 退出 |
+| GET | `/admin/api/state` | 概览、指标、Worker 池、线程、Key、日志、设置 |
+| POST | `/admin/api/keys` | `{name,key}` 新增 Key（`key` 留空自动生成） |
+| POST | `/admin/api/keys/update` | `{id,enabled?,name?}` 启停/重命名 |
+| POST | `/admin/api/keys/remove` | `{id}` 删除 |
+| POST | `/admin/api/settings` | 更新限速、冷却、管理员账号密码 |
+| POST | `/admin/api/workers/scale` | `{size,prewarm?}` 调整并发数 |
+| POST | `/admin/api/workers/restart` | `{index,prewarm?}` 重启单个 Worker |
+| POST | `/admin/api/workers/prewarm` | `{index?}` 预热指定或全部未预热 Worker |
+| POST | `/admin/api/threads/clear` | 清空所有 Worker 的线程 |
+
+行为说明：
+
+- 只要存在任何 Key（配置、环境变量或 `data/api_keys.json` 中任意条目，即使全部处于禁用状态），`/v1/*`、`/search`、`/rotate` 就需要有效的 Bearer Key；未启用任何 Key 时返回 401，不会退化为开放访问。只有从未配置过任何 Key 时接口才开放。
+- 上游返回验证码（`blocked`）后进入全局冷却（默认 45 秒），冷却期间请求直接返回 `429 rate_limit`。
+- 命中 `BlockedError` 的请求与后续被冷却拒绝的请求都会计入指标与请求日志；`/admin` 页面轮询不进入 API 指标。
 
 ## API
 
-启动后如果 `api_keys` 为空，所有接口可直接访问；配置了 Key 则需要请求头 `Authorization: Bearer <key>`。
+启动后如果从未配置任何 API Key（配置、环境变量、管理台都没有），所有接口可直接访问；配置了 Key 则需要请求头 `Authorization: Bearer <key>`。管理台默认账号 `admin / admin`，对外提供服务前请务必修改管理员密码，并保持默认的 `127.0.0.1` 监听或自行加反向代理鉴权。
 
 ```sh
 curl -s -X POST "http://127.0.0.1:18080/v1/chat/completions" \
@@ -165,9 +210,15 @@ google-search-api/
 │   ├─ browser.py             # ChromeSession：启动真实 Chrome + CDP + 页内 fetch
 │   ├─ parser.py              # HTML 片段 → Markdown / 引用 / 图片 / 追问
 │   ├─ engine.py              # 新对话、续聊、线程持久化、浏览器生命周期
+│   ├─ storage.py             # JSON 持久化：API Keys / 请求日志 / 设置
+│   ├─ auth.py                # 管理台会话（Cookie，12h，进程内存）
+│   ├─ metrics.py             # 进程内请求指标
+│   ├─ worker_pool.py         # 线程绑定 Worker 池：LIFO、热扩缩容、单 Worker 重置
+│   ├─ workbench.py           # 管理台运行时与管理 API（概览/Worker/Keys/日志/设置）
+│   ├─ handlers/dashboard.html# /admin 管理台单页
 │   ├─ server.py              # FastAPI 网关与入口
 │   └─ cli.py                 # 命令行
-└─ tests/                     # 90 个离线单元测试
+└─ tests/                     # 104 个离线测试
 ```
 
 ## 测试
@@ -178,11 +229,12 @@ python -m pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-全部测试均为离线测试：配置/模型、Cookie 管理、Chrome 启动参数与 CDP 生命周期（mock）、HTML→Markdown 解析、引擎请求构造与线程状态（fake session）、FastAPI 路由与 SSE（TestClient + fake engine）。
+全部测试均为离线测试：配置/模型、Cookie 管理、Chrome 启动参数与 CDP 生命周期（mock）、HTML→Markdown 解析、引擎请求构造与线程状态（fake session）、FastAPI 路由与 SSE（TestClient + fake engine）、Worker 池扩缩容、管理台静态控件、管理台登录/Key 生命周期/设置/预热/重启/忙碌 409/线程清空/指标记录/验证码冷却。
 
 ## 已知限制
 
-- 当前版本为 **浏览器优先** 的精简实现：不含原型的 Web 管理台、API Key 管理页面、MCP 服务、多 Worker 池、Docker 镜像与 curl_cffi 快速路径；这些可作为后续扩展。
+- 当前版本为 **浏览器优先** 的实现：不含 MCP 服务、Docker 镜像与 curl_cffi 上游快速路径；这些可作为后续扩展。
+- 每个 Worker 在首次请求或预热时启动一个真实 Chrome；Worker 越多占用内存越高。缩容时忙碌的 Worker 会返回 409，不会强行中断请求。
 - 每次查询依赖真实浏览器窗口；速度受页面加载影响。SSE 流式输出是在拿到完整答案后按文本分片发送。
 - 某些 IP / 网络环境会被 Google 直接返回验证码或 `/sorry/` 页面；此时会得到 `403 blocked`，需更换出口网络或稍后重试。
 - 本项目不绕过验证码，也不保证上游协议长期稳定。

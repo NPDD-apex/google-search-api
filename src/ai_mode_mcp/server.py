@@ -24,6 +24,13 @@ from .models import (
     RateLimitError,
     SearchResult,
 )
+from .worker_pool import WorkerBusyError
+from .workbench import (
+    MAX_WORKERS,
+    CooldownError,
+    WorkbenchRuntime,
+    register_admin_routes,
+)
 
 try:
     import uvicorn
@@ -109,8 +116,8 @@ def _collect_api_keys(cfg: dict[str, Any]) -> list[str]:
     return keys
 
 
-def _default_engine_factory(cfg: dict[str, Any]) -> AIEngine:
-    """Construct the default AIEngine using resolved data_dir/threads.json."""
+def _default_engine_factory(cfg: dict[str, Any], worker_index: int | None = None) -> AIEngine:
+    """Construct the default AIEngine using a per-worker thread store under data/."""
     env_data_dir = (os.environ.get("AI_MODE_DATA_DIR") or "").strip()
     data_dir = (
         Path(env_data_dir).expanduser()
@@ -118,7 +125,9 @@ def _default_engine_factory(cfg: dict[str, Any]) -> AIEngine:
         else (Path.cwd() / "data")
     )
     data_dir.mkdir(parents=True, exist_ok=True)
-    thread_store = data_dir / "threads.json"
+    thread_store = data_dir / (
+        f"threads-{worker_index}.json" if worker_index is not None else "threads.json"
+    )
 
     return AIEngine(
         cookie_file=cfg.get("cookie_file") or "cookies.json",
@@ -370,16 +379,47 @@ def create_app(
     *,
     engine_factory: Callable[[dict[str, Any]], Any] | None = None,
     settings: dict[str, Any] | None = None,
+    enable_workbench: bool | None = None,
+    data_dir: str | Path | None = None,
+    max_workers: int = MAX_WORKERS,
+    worker_engine_factory: Callable[[int], Any] | None = None,
 ) -> FastAPI:
-    """Build and configure the FastAPI gateway application."""
+    """Build and configure the FastAPI gateway application.
+
+    With no ``engine_factory`` (the production default) a :class:`WorkbenchRuntime`
+    with a multi-worker browser pool and the admin console is created. Passing
+    ``engine_factory`` keeps the lightweight single-engine mode used by unit tests;
+    workbench mode can still be forced with ``enable_workbench=True``.
+    """
     cfg = _copy_settings(settings)
     factory = engine_factory or _default_engine_factory
+    if enable_workbench is None:
+        enable_workbench = engine_factory is None
+
+    runtime: WorkbenchRuntime | None = None
+    if enable_workbench:
+        if data_dir is not None:
+            resolved_data_dir = Path(data_dir).expanduser()
+        elif (os.environ.get("AI_MODE_DATA_DIR") or "").strip():
+            resolved_data_dir = Path(os.environ["AI_MODE_DATA_DIR"]).expanduser()
+        else:
+            resolved_data_dir = Path.cwd() / "data"
+        worker_factory = worker_engine_factory or (
+            lambda index: _default_engine_factory(cfg, worker_index=index)
+        )
+        runtime = WorkbenchRuntime(
+            cfg=cfg,
+            engine_factory=worker_factory,
+            data_dir=resolved_data_dir,
+            max_workers=max_workers,
+        )
 
     engine_lock = threading.Lock()
     engine_holder: dict[str, Any] = {"engine": None}
 
     app = FastAPI(title="Google AI Mode Gateway")
     app.state.settings = cfg
+    app.state.runtime = runtime
 
     @app.exception_handler(_APIError)
     async def _handle_api_error(_request: Request, exc: _APIError) -> JSONResponse:
@@ -395,9 +435,14 @@ def create_app(
         )
 
     def _require_auth(request: Request) -> None:
-        keys = _collect_api_keys(cfg)
-        if not keys:
-            return
+        if runtime is not None:
+            if not runtime.auth_required():
+                return
+            keys = runtime.all_active_keys()
+        else:
+            keys = _collect_api_keys(cfg)
+            if not keys:
+                return
 
         auth_header = request.headers.get("authorization") or ""
         parts = auth_header.split(" ", 1)
@@ -421,7 +466,21 @@ def create_app(
                 "Invalid API key",
             )
 
-    def _run_with_engine(action: Callable[[Any], Any]) -> Any:
+    def _run_with_engine(action: Callable[[Any], Any], label: str = "request") -> Any:
+        if runtime is not None:
+            try:
+                return runtime.execute(action, label=label)
+            except CooldownError as exc:
+                raise _APIError(429, "rate_limit_error", "rate_limit", str(exc)) from exc
+            except WorkerBusyError as exc:
+                raise _APIError(
+                    503, "upstream_error", "busy", str(exc) or "All workers are busy"
+                ) from exc
+            except _APIError:
+                raise
+            except Exception as exc:
+                raise _map_engine_exception(exc) from exc
+
         with engine_lock:
             engine = engine_holder["engine"]
             if engine is None:
@@ -653,6 +712,51 @@ def create_app(
                     raise _map_engine_exception(exc) from exc
         return {"status": "ok"}
 
+    if runtime is not None:
+        register_admin_routes(app, runtime)
+
+        @app.middleware("http")
+        async def _observe_requests(request: Request, call_next):
+            started = time.perf_counter()
+            response = await call_next(request)
+            path = request.url.path
+            if not path.startswith("/admin"):
+                duration_ms = (time.perf_counter() - started) * 1000.0
+                header = request.headers.get("authorization") or ""
+                parts = header.split(" ", 1)
+                token = (
+                    parts[1].strip()
+                    if len(parts) == 2 and parts[0].lower() == "bearer"
+                    else ""
+                )
+                label = runtime.key_label(token) if token else ""
+                ip = request.client.host if request.client else ""
+                response.headers.setdefault("X-Content-Type-Options", "nosniff")
+                runtime.metrics.record(
+                    method=request.method,
+                    path=path,
+                    status=response.status_code,
+                    duration_ms=duration_ms,
+                    ip=ip,
+                    key=label,
+                )
+                runtime.store.record_request(
+                    {
+                        "ts": time.time(),
+                        "method": request.method,
+                        "path": path,
+                        "status": response.status_code,
+                        "ms": round(duration_ms, 1),
+                        "key": label,
+                        "ip": ip,
+                    }
+                )
+                if token and (path.startswith("/v1/") or path in ("/search", "/rotate")):
+                    runtime.store.record_usage(token, response.status_code < 400)
+            return response
+
+        app.router.on_shutdown.append(runtime.pool.shutdown)
+
     return app
 
 
@@ -674,6 +778,7 @@ def main() -> None:
     lines.append(f"  host: {google_host}")
     lines.append(f"  listen: {bind_host}:{port}")
     lines.append(f"  model: {MODEL_ID}")
+    lines.append(f"  admin: http://{bind_host}:{port}/admin  (default admin / admin; change it in Settings)")
     lines.append(
         f"  api_keys: {'configured' if keys else 'not configured (open)'}"
     )
@@ -687,3 +792,7 @@ def main() -> None:
 
 
 __all__ = ["app", "create_app", "main"]
+
+
+if __name__ == "__main__":
+    main()

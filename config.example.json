@@ -4,6 +4,7 @@
   "host": "www.google.com",
   "bind_host": "127.0.0.1",
   "port": 18080,
+  "workers": 2,
   "verbose": false,
   "thread_store": null,
   "hl": null,

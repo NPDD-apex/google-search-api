@@ -39,7 +39,7 @@ FINGERPRINT_PREFIX_LEN = 120
 FINGERPRINT_MIN_SUBSTRING_LEN = 24
 
 _BLOCKED_MARKERS: tuple[str, ...] = (
-    "/sorry/",
+    "google.com/sorry",
     "unusual traffic",
     "recaptcha",
     "captcha-form",
@@ -512,13 +512,15 @@ class AIEngine:
 
     @staticmethod
     def _extract_bootstrap_tokens(page_html: str) -> dict[str, str]:
-        if _has_blocked_marker(page_html):
-            raise BlockedError("Google returned a CAPTCHA or unusual-traffic block page.")
-        if _has_soft_blocked_marker(page_html):
-            raise SoftBlockedError("Google returned an automation soft-block (SG_REL).")
-
+        # A rendered AI Mode page can contain words like "recaptcha" or "/sorry/" inside
+        # its scripts. The presence of the AI Mode xsrf token is the reliable signal
+        # that this is a real search page; only classify block pages when it is absent.
         xsrf_folif = (extract_attr(page_html, "data-xsrf-folif-token") or "").strip()
         if not xsrf_folif:
+            if _has_soft_blocked_marker(page_html):
+                raise SoftBlockedError("Google returned an automation soft-block (SG_REL).")
+            if _has_blocked_marker(page_html):
+                raise BlockedError("Google returned a CAPTCHA or unusual-traffic block page.")
             raise BootstrapError(
                 "Search page is missing required AI Mode token (data-xsrf-folif-token)."
             )
@@ -589,7 +591,6 @@ class AIEngine:
             raise SoftBlockedError("AI Mode fragment returned soft-block marker (SG_REL).")
         if _has_blocked_marker(fragment):
             raise BlockedError("AI Mode fragment returned a CAPTCHA/block page.")
-
         parsed = parse_answer(fragment)
         if not parsed.content.strip():
             raise IncompleteAnswerError("AI Mode response fragment contained no answer text.")

@@ -102,7 +102,20 @@ FOLLOWUP_UI_STOPWORDS: frozenset[str] = frozenset(
 EVIDENCE_SITES_RE = re.compile(r"^\s*(?:\d+|N)\s+sites?\s*$", re.IGNORECASE)
 SITE_BADGE_RE = re.compile(r"(?:\+\s*)?\d+\s*(?:sites?|个站点)", re.IGNORECASE)
 ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
-HIGHLIGHT_MARKER_RE = re.compile(r"\[Highlight (?:start|end)\]", re.IGNORECASE)
+HIGHLIGHT_MARKER_RE = re.compile(
+    r"\[(?:Highlight (?:start|end)|突显文字开始|突显文字结束)\]", re.IGNORECASE
+)
+
+# Whole lines that are pure AI Mode page chrome, not part of the answer.
+UI_NOISE_LINE_RE = re.compile(
+    r"^(?:[#>\-*\s]*)"
+    r"(?:AI 模式针对.*的回复"
+    r"|已分享|分享|复制|已复制|无法复制|答得好|答得不好|详细信息"
+    r"|全部显示收起|全部显示|收起|请稍后重试。?|已复制到剪贴板|未能复制到剪贴板"
+    r"|关于此回答|关于您的地点|AI 可能会出错，请注意核查 AI 回答"
+    r"|跳到主要内容|无障碍功能帮助|跳至上一个提示|\d+ 个文件)"
+    r"\s*$"
+)
 WHITESPACE_RE = re.compile(r"\s+")
 LEADING_HASHES_RE = re.compile(r"^#+\s*")
 LANGUAGE_CLASS_RE = re.compile(r"^language-([A-Za-z0-9_+-]+)$")
@@ -1022,6 +1035,8 @@ class _AnswerConverter:
             cleaned_line = line.rstrip(" \t")
             cleaned_line = INNER_MULTI_SPACE_RE.sub(" ", cleaned_line)
             if EMPTY_HEADING_RE.match(cleaned_line):
+                continue
+            if UI_NOISE_LINE_RE.match(cleaned_line.strip()):
                 continue
             out_lines.append(cleaned_line)
 

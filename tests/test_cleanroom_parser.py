@@ -287,3 +287,23 @@ def test_malformed_html_and_ignored_elements_never_raise() -> None:
 
     assert extract_answer_region("") == ""
     assert parse_answer("") == ParsedAnswer(content="")
+
+
+def test_observed_chinese_ui_chrome_and_highlight_markers_are_stripped():
+    from ai_mode_mcp.parser import parse_answer
+
+    html = (
+        "<h3>AI 模式针对“问题”的回复</h3>"
+        "<p>2 + 2 equals [突显文字开始] <strong>4</strong> [突显文字结束] .</p>"
+        "<p>全部显示收起</p><p>已复制到剪贴板</p><p>关于此回答</p>"
+        "<p>AI 可能会出错，请注意核查 AI 回答</p><p>关于您的地点</p>"
+        "<h3>已分享</h3><p>0 个文件</p><p>真正的答案结尾。</p>"
+    )
+    out = parse_answer(html)
+    assert "2 + 2 equals **4** ." in out.content
+    assert "真正的答案结尾。" in out.content
+    for noise in (
+        "AI 模式针对", "突显文字", "全部显示", "已复制", "关于此回答",
+        "AI 可能会出错", "关于您的地点", "已分享", "个文件",
+    ):
+        assert noise not in out.content, noise

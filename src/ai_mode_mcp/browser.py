@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
+import platform
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 import urllib.request
@@ -29,6 +32,119 @@ _FETCH_TEXT_JS = (
 
 class BrowserLaunchError(AIError, RuntimeError):
     """Raised when launching or connecting to Chrome/Chromium fails."""
+
+
+# Extra flags for headful-but-invisible Chrome for Testing on macOS.
+_SILENT_CHROME_FLAGS = (
+    "--use-mock-keychain",
+    "--password-store=basic",
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+    "--disable-features=MacWebContentsOcclusion",
+)
+
+_SILENT_BUILD_LOCK = threading.Lock()
+
+_TRUTHY_ENV = {"1", "true", "yes", "on"}
+_FALSY_ENV = {"0", "false", "no", "off"}
+
+
+def _find_silent_chrome() -> str | None:
+    """Locate an ad-hoc-signed Chrome for Testing that accepts the silent helper."""
+    if sys.platform != "darwin":
+        return None
+    override = (os.getenv("AI_MODE_SILENT_CHROME") or "").strip()
+    if override and Path(override).is_file():
+        return override
+
+    candidates: list[Path] = []
+    cache = Path.home() / "Library" / "Caches" / "ms-playwright"
+    if cache.is_dir():
+        candidates.extend(
+            cache.glob(
+                "chromium-*/chrome-mac*/Google Chrome for Testing.app/"
+                "Contents/MacOS/Google Chrome for Testing"
+            )
+        )
+    candidates.extend(
+        [
+            Path(
+                "/Applications/Google Chrome for Testing.app/"
+                "Contents/MacOS/Google Chrome for Testing"
+            ),
+            Path.home()
+            / "Applications/Google Chrome for Testing.app/"
+            "Contents/MacOS/Google Chrome for Testing",
+        ]
+    )
+    existing = [p for p in candidates if p.is_file()]
+    if not existing:
+        return None
+    existing.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return str(existing[0])
+
+
+def _ensure_silent_helper() -> Path:
+    """Compile the macOS silent helper (Objective-C) into a cached dylib."""
+    if sys.platform != "darwin":
+        raise RuntimeError("macOS silent helper is only available on macOS")
+    candidates = [
+        Path(__file__).resolve().parent / "silent_chrome.m",
+        Path(__file__).resolve().parents[2] / "scripts" / "silent_chrome.m",
+    ]
+    source = next((p for p in candidates if p.is_file()), None)
+    if source is None:
+        raise RuntimeError(f"silent Chrome helper source not found: {candidates[0]}")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
+    cache_dir = Path.home() / "Library" / "Caches" / "ai-mode-mcp"
+    target = cache_dir / f"libSilentChrome-{digest}-{platform.machine()}.dylib"
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+
+    clang = shutil.which("clang") or (
+        "/usr/bin/clang" if Path("/usr/bin/clang").is_file() else None
+    )
+    if not clang:
+        raise RuntimeError(
+            "macOS silent mode needs Xcode Command Line Tools (clang). "
+            "Install them with: xcode-select --install"
+        )
+    with _SILENT_BUILD_LOCK:
+        if target.is_file() and target.stat().st_size > 0:
+            return target
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cache_dir / f".{target.name}.{os.getpid()}.tmp"
+        try:
+            result = subprocess.run(
+                [
+                    clang,
+                    "-dynamiclib",
+                    "-framework",
+                    "Cocoa",
+                    "-O2",
+                    "-o",
+                    str(tmp),
+                    str(source),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if result.returncode != 0 or not tmp.is_file():
+                detail = (result.stderr or result.stdout or "").strip()[-500:]
+                raise RuntimeError(
+                    "failed to build macOS silent Chrome helper "
+                    f"(clang rc={result.returncode}): {detail}"
+                )
+            tmp.replace(target)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+    return target
 
 
 def _is_existing_file(path: str) -> bool:
@@ -141,6 +257,7 @@ class ChromeSession:
         verbose: bool = False,
         startup_timeout: float = 20.0,
         port: int | None = None,
+        silent: bool | None = None,
     ) -> None:
         self.host = host
         self.proxy = proxy
@@ -149,6 +266,12 @@ class ChromeSession:
         self.verbose = verbose
         self.startup_timeout = startup_timeout
         self.port = port
+        if silent is None:
+            disabled = (os.getenv("AI_MODE_SILENT") or "1").strip().lower() in _FALSY_ENV
+            # Silent by default on macOS unless the caller pinned an explicit Chrome
+            # path or asked for a visible browser with AI_MODE_SILENT=0.
+            silent = sys.platform == "darwin" and not chrome_path and not disabled
+        self._silent = bool(silent and sys.platform == "darwin")
 
         self._proc: subprocess.Popen[Any] | None = None
         self._playwright: Any = None
@@ -233,7 +356,16 @@ class ChromeSession:
         ):
             self.close()
 
-        executable = find_chrome(self.chrome_path)
+        if self._silent:
+            executable = _find_silent_chrome()
+            if not executable:
+                raise BrowserLaunchError(
+                    "macOS silent mode needs Playwright Chrome for Testing. "
+                    "Run: python -m playwright install chromium "
+                    "(or set AI_MODE_SILENT=0 to use a visible system Chrome)."
+                )
+        else:
+            executable = find_chrome(self.chrome_path)
         if not executable:
             raise BrowserLaunchError(
                 "Could not find Chrome or Chromium executable. "
@@ -264,12 +396,22 @@ class ChromeSession:
                 "--window-size=1440,900",
                 f"--proxy-server={self.proxy}" if self.proxy else "--no-proxy-server",
             ]
+            popen_env: dict[str, str] | None = None
+            if self._silent:
+                argv.extend(_SILENT_CHROME_FLAGS)
+                helper = _ensure_silent_helper()
+                popen_env = os.environ.copy()
+                popen_env["DYLD_INSERT_LIBRARIES"] = str(helper)
+                self._log(
+                    f"macOS silent mode: Chrome for Testing ({executable}), Dock/window hidden"
+                )
             self._log(f"Launching browser on port {port}: {executable}")
 
             self._proc = subprocess.Popen(
                 argv,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=popen_env,
             )
 
             self._wait_for_cdp(port)

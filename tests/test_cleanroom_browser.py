@@ -30,6 +30,12 @@ from ai_mode_mcp.browser import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _visible_chrome_for_existing_tests(monkeypatch):
+    """Existing launch tests exercise the visible system-Chrome path explicitly."""
+    monkeypatch.setenv("AI_MODE_SILENT", "0")
+
+
 class FakeProcess:
     """Minimal subprocess.Popen substitute for offline tests."""
 
@@ -773,3 +779,41 @@ def test_context_manager_starts_and_closes_on_exit_and_exception(
             raise ValueError("boom")
     assert session2.running is False
     assert hooks["procs"][1].terminated is True
+
+
+def test_silent_chrome_helpers_are_darwin_only(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert browser_mod._find_silent_chrome() is None
+    with pytest.raises(RuntimeError):
+        browser_mod._ensure_silent_helper()
+
+
+def test_macos_silent_launch_uses_chrome_for_testing_and_injects_helper(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("AI_MODE_SILENT", "1")
+    monkeypatch.delenv("AI_MODE_SILENT_CHROME", raising=False)
+    hooks = _patch_stack(monkeypatch, chrome_bin="/should/not/be/used", port=9555)
+    monkeypatch.setattr(browser_mod, "_find_silent_chrome", lambda: "/fake/Chrome for Testing")
+    helper = tmp_path / "libSilentChrome.dylib"
+    helper.write_bytes(b"fake-dylib")
+    monkeypatch.setattr(browser_mod, "_ensure_silent_helper", lambda: helper)
+
+    session = ChromeSession(profile_dir=tmp_path / "silent-profile")
+    assert session._silent is True
+    session.start()
+    try:
+        argv, kwargs = hooks["popen_calls"][0]
+        assert argv[0] == "/fake/Chrome for Testing"
+        for flag in browser_mod._SILENT_CHROME_FLAGS:
+            assert flag in argv
+        assert not any("--headless" in arg for arg in argv)
+        assert kwargs["env"]["DYLD_INSERT_LIBRARIES"] == str(helper)
+    finally:
+        session.close()
+
+
+def test_explicit_chrome_path_disables_default_silent_mode(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("AI_MODE_SILENT", "1")
+    session = ChromeSession(chrome_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    assert session._silent is False

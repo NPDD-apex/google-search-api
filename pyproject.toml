@@ -42,4 +42,4 @@ where = ["src"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-ai_mode_mcp = ["handlers/*.html"]
+ai_mode_mcp = ["handlers/*.html", "silent_chrome.m"]

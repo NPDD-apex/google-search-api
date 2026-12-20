@@ -11,7 +11,8 @@
 
 ## 特性
 
-- **真实浏览器传输**：通过 `subprocess` 启动本机已安装的 Chrome/Chromium，用 Playwright 以 CDP 连接；不注入自动化启动标志、不使用 `--headless`（Google 会拦截纯 HTTP 指纹与自动化 headless）。
+- **真实浏览器传输**：通过 `subprocess` 启动真实 Chrome，用 Playwright 以 CDP 连接；不注入自动化启动标志、不使用 `--headless`（Google 会拦截纯 HTTP 指纹与自动化 headless）。
+- **macOS 默认静默**：使用 Playwright Chrome for Testing，并通过注入 `silent_chrome.m` 编译出的轻量 helper 隐藏 Dock 图标与窗口（仍是 headful 渲染，不会弹出浏览器页面）；`AI_MODE_SILENT=0` 才回退到系统 Chrome 可见窗口。
 - **OpenAI 兼容接口**：`POST /v1/chat/completions`（非流式 + SSE 流式）、`GET /v1/models`。
 - **简化接口**：`POST /v1/chat`、`GET /search?q=` 直接返回 Markdown、引用、图片与追问建议。
 - **结构化解析**：HTML 片段 → GFM Markdown；行内命名引用 `[[标题](url)]`、文末 `## Images` 与 `## Follow-ups`、表格/列表/粗体等。
@@ -45,10 +46,10 @@ AIEngine (engine.py)
 ## 环境要求
 
 - Python **>= 3.11**
-- 本机安装 **Google Chrome / Chromium / Edge** 之一；除非在标准位置，否则设置 `AI_MODE_CHROME=/path/to/chrome`
+- **macOS（默认静默）**：Playwright 的 Chrome for Testing（`python -m playwright install chromium`）与 Xcode Command Line Tools（`clang`，用于首次启动时编译静默 helper 到 `~/Library/Caches/ai-mode-mcp/`）；可用 `AI_MODE_SILENT_CHROME` 覆盖静默浏览器路径
+- **Windows / Linux**：本机安装 Google Chrome / Chromium / Edge 之一（或设置 `AI_MODE_CHROME=/path/to/chrome`）；Linux 无桌面环境可在 `xvfb-run -a` 下运行
 - 可访问 `www.google.com` 的网络出口；需要代理时设置 `proxy` 或 `AI_MODE_PROXY`
-- 需要图形显示环境（浏览器以 headed 模式运行）。无桌面的 Linux 可在 `xvfb-run -a` 下启动
-- 不需要 `playwright install chromium`（我们启动的是系统浏览器）
+- 需要图形显示环境（浏览器以 headed 模式渲染，但 macOS 默认隐藏窗口与 Dock）
 
 ## 安装与启动
 
@@ -61,6 +62,7 @@ python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -U pip
 python -m pip install -e ".[dev]"
+python -m playwright install chromium           # macOS 静默模式所需的 Chrome for Testing
 cp config.example.json ai-mode.config.json     # 按需修改 proxy / port 等
 ./start-api.sh                                  # 等价于 .venv/bin/python -m ai_mode_mcp.server
 ```
@@ -84,7 +86,7 @@ Copy-Item config.example.json ai-mode.config.json
 - 健康检查：`curl -fsS http://127.0.0.1:18080/health`
 - 停止：`./stop-api.sh`（macOS / Linux，按配置端口查找监听进程）
 
-每个 Worker 的 Chrome 在该 Worker 首次处理请求（或在管理台点击「预热」）时启动，先访问 Google 首页完成预热，再执行搜索。请保持浏览器窗口存活（可在后台或虚拟显示器中运行）。
+每个 Worker 的 Chrome 在该 Worker 首次处理请求（或在管理台点击「预热」）时启动，先访问 Google 首页完成预热，再执行搜索。macOS 默认使用 Chrome for Testing + 静默 helper，Dock 与窗口均隐藏（`ps` 里能看到 Chrome for Testing 进程，但屏幕上不会弹出页面）；设置 `AI_MODE_SILENT=0` 可关闭静默、退回可见的系统 Chrome 窗口。Windows / Linux 下是普通 headed 窗口（Linux 无桌面请用 Xvfb）。
 
 ## 配置
 
@@ -102,7 +104,7 @@ Copy-Item config.example.json ai-mode.config.json
 | `verbose` | 引擎日志 | `false` |
 | `cookie_file` | 保留的兼容字段；浏览器优先引擎不读取 cookie 进行登录 | `cookies.json` |
 
-环境变量：`AI_MODE_CONFIG`（配置路径）、`AI_MODE_API_KEYS`（逗号分隔，追加到外部 Key）、`AI_MODE_HOST`、`AI_MODE_PROXY`、`AI_MODE_HL`、`AI_MODE_THREAD_STORE`、`AI_MODE_DATA_DIR`（默认 `<cwd>/data`）、`AI_MODE_CHROME`（浏览器可执行文件路径）、`AI_MODE_COOKIE_FILE`、`AI_MODE_VERBOSE`、`HOST`（绑定地址）、`PORT`。
+环境变量：`AI_MODE_CONFIG`（配置路径）、`AI_MODE_API_KEYS`（逗号分隔，追加到外部 Key）、`AI_MODE_HOST`、`AI_MODE_PROXY`、`AI_MODE_HL`、`AI_MODE_THREAD_STORE`、`AI_MODE_DATA_DIR`（默认 `<cwd>/data`）、`AI_MODE_CHROME`（可见模式下的浏览器可执行文件路径）、`AI_MODE_SILENT`（macOS 默认 `1` 静默；`0/false/no/off` 关闭）、`AI_MODE_SILENT_CHROME`（覆盖静默模式使用的 Chrome for Testing 路径）、`AI_MODE_COOKIE_FILE`、`AI_MODE_VERBOSE`、`HOST`（绑定地址）、`PORT`。
 
 运行时文件（均已 `.gitignore`，**不要提交**）：
 
@@ -207,7 +209,8 @@ google-search-api/
 │   ├─ models.py              # 数据模型与异常
 │   ├─ config.py              # 配置加载
 │   ├─ cookie_manager.py      # Cookie 读写/合并/RotateCookies（curl_cffi）
-│   ├─ browser.py             # ChromeSession：启动真实 Chrome + CDP + 页内 fetch
+│   ├─ browser.py             # ChromeSession：启动真实 Chrome + CDP + 页内 fetch；macOS 默认静默
+│   ├─ silent_chrome.m        # macOS 静默 helper 源码（运行时编译并注入 Chrome for Testing）
 │   ├─ parser.py              # HTML 片段 → Markdown / 引用 / 图片 / 追问
 │   ├─ engine.py              # 新对话、续聊、线程持久化、浏览器生命周期
 │   ├─ storage.py             # JSON 持久化：API Keys / 请求日志 / 设置
@@ -218,7 +221,7 @@ google-search-api/
 │   ├─ handlers/dashboard.html# /admin 管理台单页
 │   ├─ server.py              # FastAPI 网关与入口
 │   └─ cli.py                 # 命令行
-└─ tests/                     # 105 个离线测试
+└─ tests/                     # 108 个离线测试
 ```
 
 ## 测试
@@ -234,8 +237,9 @@ python -m pytest -q
 ## 已知限制
 
 - 当前版本为 **浏览器优先** 的实现：不含 MCP 服务、Docker 镜像与 curl_cffi 上游快速路径；这些可作为后续扩展。
-- 每个 Worker 在首次请求或预热时启动一个真实 Chrome；Worker 越多占用内存越高。缩容时忙碌的 Worker 会返回 409，不会强行中断请求。
-- 每次查询依赖真实浏览器窗口；速度受页面加载影响。SSE 流式输出是在拿到完整答案后按文本分片发送。
+- 每个 Worker 在首次请求或预热时启动一个真实 Chrome 进程；Worker 越多占用内存越高。缩容时忙碌的 Worker 会返回 409，不会强行中断请求。
+- 每次查询依赖真实浏览器进程；速度受页面加载影响。SSE 流式输出是在拿到完整答案后按文本分片发送。
+- macOS 静默模式需要 `clang` 与 Playwright Chrome for Testing；缺少时会报 `browser_unavailable` 并提示安装/设置 `AI_MODE_SILENT=0`。
 - 某些 IP / 网络环境会被 Google 直接返回验证码或 `/sorry/` 页面；此时会得到 `403 blocked`，需更换出口网络或稍后重试。
 - 本项目不绕过验证码，也不保证上游协议长期稳定。
 

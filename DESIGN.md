@@ -17,7 +17,8 @@ src/ai_mode_mcp/
   models.py           # Citation / ChatMessage / SearchResult / ThreadState / 异常体系
   config.py           # 配置加载：环境变量 > 配置文件 > 默认值；项目根探测；相对路径解析
   cookie_manager.py   # Cookie 文件读写、Set-Cookie 合并、代理选择、RotateCookies（curl_cffi）
-  browser.py          # ChromeSession：查找浏览器、启动子进程、等待 CDP、连接、goto/content/evaluate/fetch_text
+  browser.py          # ChromeSession：查找浏览器、启动子进程、等待 CDP、连接、goto/content/evaluate/fetch_text；macOS 默认静默
+  silent_chrome.m     # macOS 静默 helper（Objective-C）：注入 Chrome for Testing，隐藏 Dock 与窗口但保持 headful
   parser.py           # extract_answer_region + parse_answer：HTML 片段 → Markdown / 引用 / 图片 / 追问
   engine.py           # AIEngine：bootstrap → folif、续聊、线程状态落盘与指纹匹配、浏览器生命周期
   storage.py          # GatewayStore：data/api_keys.json、settings.json、requests.jsonl
@@ -31,7 +32,7 @@ src/ai_mode_mcp/
   cli.py              # 命令行单次查询（argparse）
 scripts/
   build_cookies.py    # 浏览器 Cookie 导出整理为 cookies.json（当前引擎不依赖它登录）
-tests/                # 105 个离线测试（含管理台集成、Worker 池、既有单测）
+tests/                # 108 个离线测试（含管理台集成、Worker 池、既有单测）
 ```
 
 ## 请求数据流
@@ -57,7 +58,8 @@ SearchResult → server 序列化为 OpenAI / 简化 JSON / SSE
 
 ### 浏览器会话
 
-- `ChromeSession.start()`：定位 Chrome（`AI_MODE_CHROME` > 平台候选路径）、创建临时或指定 profile、选空闲端口、启动子进程（`--remote-debugging-port`、`--user-data-dir`、`--no-first-run`、`--no-default-browser-check`、`--window-size`，代理参数为 `--proxy-server=…` 或 `--no-proxy-server`），轮询 `/json/version` 就绪后用 `chromium.connect_over_cdp` 连接，取第一个 context 的页面。
+- **macOS 静默默认**：`ChromeSession(silent=None)` 在 `sys.platform == "darwin"` 且未显式传 `chrome_path`、且 `AI_MODE_SILENT` 不为 `0/false/no/off` 时启用静默。此时通过 `_find_silent_chrome()` 定位 Playwright Chrome for Testing（`~/Library/Caches/ms-playwright/chromium-*/chrome-mac*/…`，`AI_MODE_SILENT_CHROME` 可覆盖），首次使用时 `_ensure_silent_helper()` 用 `clang -dynamiclib -framework Cocoa` 将 `src/ai_mode_mcp/silent_chrome.m` 编译缓存为 `~/Library/Caches/ai-mode-mcp/libSilentChrome-<hash>-<arch>.dylib`；启动时附加 `_SILENT_CHROME_FLAGS`（mock keychain、禁用后台节流、MacWebContentsOcclusion 等）并以 `DYLD_INSERT_LIBRARIES=<dylib>` 注入。helper 把进程设为 `NSApplicationActivationPolicyAccessory`、窗口保持 ordered-out，因此 Dock 与窗口都不可见，但页面仍是正常 headful 渲染。`AI_MODE_SILENT=0` 或显式 `chrome_path`/`AI_MODE_CHROME` 时退回可见的系统 Chrome。
+- `ChromeSession.start()`：定位 Chrome（可见模式：`AI_MODE_CHROME` > 平台候选路径）、创建临时或指定 profile、选空闲端口、启动子进程（`--remote-debugging-port`、`--user-data-dir`、`--no-first-run`、`--no-default-browser-check`、`--window-size`，代理参数为 `--proxy-server=…` 或 `--no-proxy-server`），轮询 `/json/version` 就绪后用 `chromium.connect_over_cdp` 连接，取第一个 context 的页面。
 - `fetch_text(url)`：在页面上下文内执行 `fetch(url, {credentials: "include"})` 并返回文本，因此请求携带真实浏览器的 TLS/HTTP2 指纹与 Cookie。
 - `close()`：幂等；只结束自己启动的子进程，仅清理由自己创建的临时 profile。
 

@@ -31,7 +31,7 @@ src/ai_mode_mcp/
   cli.py              # 命令行单次查询（argparse）
 scripts/
   build_cookies.py    # 浏览器 Cookie 导出整理为 cookies.json（当前引擎不依赖它登录）
-tests/                # 104 个离线测试（含管理台集成、Worker 池、既有单测）
+tests/                # 105 个离线测试（含管理台集成、Worker 池、既有单测）
 ```
 
 ## 请求数据流

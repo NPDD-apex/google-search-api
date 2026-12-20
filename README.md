@@ -218,7 +218,7 @@ google-search-api/
 │   ├─ handlers/dashboard.html# /admin 管理台单页
 │   ├─ server.py              # FastAPI 网关与入口
 │   └─ cli.py                 # 命令行
-└─ tests/                     # 104 个离线测试
+└─ tests/                     # 105 个离线测试
 ```
 
 ## 测试

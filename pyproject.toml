@@ -9,7 +9,7 @@ description = "Independent browser-backed gateway to Google AI Mode (udm=50): Op
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
-authors = [{ name = "Google Search API contributors" }]
+authors = [{ name = "NPDD-apex" }]
 keywords = ["google", "ai-mode", "openai-compatible", "fastapi", "chrome", "cdp"]
 classifiers = [
     "License :: OSI Approved :: MIT License",
